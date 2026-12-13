@@ -1,0 +1,192 @@
+version: "3.8"
+
+services:
+  __APP_ID__:
+    # FormCMS 0.6.9 is a headless
+    # CMS and form builder in one
+    # container on your TerraMaster
+    # NAS: design entities and
+    # forms in the visual admin
+    # panel at
+    # http://<NAS>:19047/mate/,
+    # manage content there, and
+    # read and write it over the
+    # REST API at /api/. An MCP
+    # endpoint at /mcp/ lets AI
+    # tools you connect work with
+    # the same data using your API
+    # key or session. Packaged
+    # unmodified from the upstream
+    # author's official Docker Hub
+    # image jaike/formcms-mono:
+    # v0.6.9, version-pinned for
+    # amd64 and arm64 (verified
+    # from the Docker Hub API),
+    # not latest. The image bundles
+    # the .NET CMS, the Node.js
+    # FormMate service, an MCP
+    # server and nginx; all data
+    # is in embedded SQLite
+    # databases, so no external
+    # database or service is
+    # needed. Licence: MIT
+    # (upstream LICENSE bundled
+    # verbatim as
+    # upstream-LICENSE.txt).
+    # FormCMS is a project of its
+    # upstream authors and the name
+    # is not used to endorse this
+    # package.
+    image: jaike/formcms-mono:v0.6.9
+    container_name: __APP_ID__
+    restart: unless-stopped
+    # One mount: the app data
+    # folder's data/ is /data in
+    # the container. It holds
+    # cms.db (content, accounts
+    # with password hashes and
+    # settings), mate.db (chat and
+    # AI logs and any OpenAI or
+    # Gemini key you enter),
+    # sessions.db, mcp/ request
+    # logs, files/ uploads, apps/
+    # single-page apps you deploy,
+    # download-plugins/ and
+    # config/ with the database
+    # settings and the generated
+    # session secret (mode 600).
+    # Privacy: all of it lives
+    # only in this folder;
+    # deleting the app data folder
+    # deletes it together. Treat
+    # the folder and its backups
+    # as secrets. Use a local
+    # disk, not an SMB/NFS share
+    # (SQLite locking).
+    volumes:
+      - /Volume1/DockerAppData/__APP_ID__/data:/data
+    # Admin panel and API:
+    # http://<NAS>:19047/mate/
+    # (5000 inside the container,
+    # the only published port).
+    # Plain HTTP. Authentication:
+    # no fixed, default or demo
+    # account is packaged. On
+    # first start, open the admin
+    # panel immediately and
+    # complete the Create Super
+    # Admin setup with your own
+    # email and a strong password;
+    # until that first account
+    # exists, anyone who can reach
+    # the port could claim it, and
+    # afterwards the setup is
+    # closed. Anyone who can reach
+    # the port can also
+    # self-register a normal user
+    # account, so keep port 19047
+    # on a trusted LAN only, never
+    # expose it to the internet,
+    # and reach it from outside
+    # through a VPN or an HTTPS
+    # reverse proxy.
+    ports:
+      - "19047:5000"
+    # No secret is written in this
+    # file. The entrypoint below
+    # generates the database
+    # settings (embedded SQLite)
+    # and a random session secret
+    # into the app data folder on
+    # first start and reuses them
+    # afterwards. .NET telemetry
+    # is opted out.
+    environment:
+      - TZ=${TZ:-Asia/Shanghai}
+      - FORMCMS_DATA_PATH=/data
+      - DOTNET_CLI_TELEMETRY_OPTOUT=1
+      - DOTNET_NOLOGO=1
+    # Runs as the unprivileged
+    # user 1000:1000 from the
+    # first process; no root phase
+    # and no capability is
+    # requested. The upstream
+    # entrypoint needs root (it
+    # edits the nginx config in
+    # place and lets nginx write
+    # its logs and temp files), so
+    # this package starts the same
+    # four processes itself with
+    # every write redirected into
+    # the app data folder or /tmp:
+    # nginx with a generated
+    # config, the FormMate service
+    # with its database and
+    # sessions in /data, the MCP
+    # server with its request logs
+    # in /data/mcp, and the .NET
+    # CMS with HOME in /data/home.
+    # The app data folder must be
+    # writable by uid/gid 1000. No
+    # privileged mode, host
+    # networking or devices are
+    # used.
+    user: "1000:1000"
+    # The wrapper only creates
+    # what is missing (database
+    # settings, session secret),
+    # generates the nginx config
+    # under /tmp from the image's
+    # own config, applies the
+    # FormMate database schema,
+    # then starts nginx, FormMate,
+    # the MCP server and the .NET
+    # CMS, restarting the CMS
+    # process if it exits for a
+    # configuration change, the
+    # same way the upstream
+    # entrypoint does. Nothing
+    # secret is printed to the
+    # log.
+    entrypoint: ["sh", "-c", "set -e; export HOME=/data/home; mkdir -p /data/config /data/files /data/apps /data/download-plugins /data/home /data/mcp /tmp/nginx-body /tmp/nginx-proxy /tmp/nginx-fastcgi /tmp/nginx-uwsgi /tmp/nginx-scgi; if [ ! -f /data/config/formcms.settings.json ]; then printf '%s' '{\"FormCms\":{\"DatabaseProvider\":0,\"ConnectionString\":\"Data Source=/data/cms.db\",\"Spas\":null}}' > /data/config/formcms.settings.json; fi; if [ ! -f /data/config/session-secret ]; then umask 077; head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \\n' > /data/config/session-secret; chmod 600 /data/config/session-secret; fi; SESSION_SECRET=$(cat /data/config/session-secret); export SESSION_SECRET; export DATABASE_URL=file:/data/mate.db PORT=3001 FORMCMS_BASE_URL=http://127.0.0.1:5001 FRONTEND_URL=http://127.0.0.1:3001 MCP_FORMCMS_BASE_URL=http://127.0.0.1:5001; { printf '%s\\n' 'user root;' 'pid /tmp/nginx.pid;' 'error_log /tmp/nginx-error.log;'; sed -e 's/__MAX_REQUEST_SIZE__/50000000/' -e 's|access_log /var/log/nginx/access.log debug_upstream;|access_log off;|' -e 's|include       mime.types;|include /etc/nginx/mime.types;|' -e 's|^http {|http {\\n    client_body_temp_path /tmp/nginx-body;\\n    proxy_temp_path /tmp/nginx-proxy;\\n    fastcgi_temp_path /tmp/nginx-fastcgi;\\n    uwsgi_temp_path /tmp/nginx-uwsgi;\\n    scgi_temp_path /tmp/nginx-scgi;|' /etc/nginx/nginx.conf; } > /tmp/nginx.conf; nginx -c /tmp/nginx.conf; cd /app/packages/mate-service; npx prisma db push --skip-generate --accept-data-loss; cd /data; tsx /app/packages/mate-service/src/index.ts & cd /data/mcp; PORT=3002 tsx /app/packages/mcp-server/src/index.ts & cd /app/formcms; while true; do dotnet FormCMS.MonoApp.dll --urls \"http://127.0.0.1:5001\" || true; sleep 1; done"]
+    # Real probe: the CMS system
+    # endpoint answers 200 with
+    # the database and super
+    # admin status once the .NET
+    # process is up. It only talks
+    # to 127.0.0.1 inside the
+    # container.
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:5000/api/system/is-ready"]
+      interval: 30s
+      timeout: 5s
+      start_period: 60s
+      retries: 3
+    # Third-party API disclosure:
+    # FormCMS sends no telemetry
+    # and makes no update check,
+    # and Google Analytics is off
+    # unless you enable it with
+    # your own measurement ID.
+    # The AI assistant sends
+    # nothing outside until you
+    # enter your own OpenAI or
+    # Gemini API key in the
+    # settings; then your prompts
+    # and the schema or content
+    # they refer to go to that
+    # provider (api.openai.com or
+    # generativelanguage.
+    # googleapis.com). Importing
+    # the optional demo data, if
+    # you choose it, downloads a
+    # zip from the upstream GitHub
+    # repository. GitHub sign-in,
+    # SMTP and external databases
+    # are only used if you
+    # configure them.
+
+x-app-meta:
+  web:
+    port: 19047
+    protocol: http
